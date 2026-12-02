@@ -1,67 +1,11 @@
-# Kettle power pulse и Kettle plug keep on
+# Блюпринты чайника Yunmi: Kettle plug keep on и Kettle integration recover
 
-Два блюпринта Home Assistant для чайника Yunmi (`custom_components/yunmi_kettle`) с умной розеткой:
+Остановка чайника на целевой температуре теперь делает интеграция `custom_components/kettle_cutoff` (предсказание,
+самообучение, без уведомлений): см. её README. Старый блюпринт «Kettle power pulse» с фиксированным запасом и
+аварийным отключением удалён (тикет #12). Здесь остались два блюпринта вокруг розетки и записи интеграции:
 
-- `kettle_auto_off.yaml` «Kettle power pulse at target temperature»: предсказывает момент достижения целевой
-  температуры и коротко обесточивает розетку (импульс). Чайник сам греет до 100 °C, импульс останавливает нагрев.
-- `kettle_plug_keep_on.yaml` «Kettle plug keep on»: возвращает питание розетки после обрыва (к температуре отношения
-  не имеет).
-
-Удержание температуры (keep warm) **не используется** ни блюпринтом, ни автоматизацией. Нижнюю кнопку чайника
-(нагрев до температуры профиля) пользователь нажимает сам, это вне автоматизации: блюпринт реагирует только на
-статус `heating`.
-
-## Как работает «Kettle power pulse»
-
-1. Условие: розетка включена, статус чайника `heating`, вода ниже порога. Порог = цель - `offset`.
-2. На каждом новом показании температуры считается скорость нагрева (среднее по последним точкам, одно показание
-   меняет оценку не больше чем на -30 % / +40 %; точки с интервалом вне 2-90 с или скоростью вне 0.05-1.5 °C/с
-   отбрасываются) и время до порога `t = (порог - T) / скорость`.
-3. Если `t` не больше `poll_period_seconds` (12 с, то есть порог будет достигнут раньше следующего показания),
-   запускается таймер на `t - latency_seconds - возраст показания`. По таймеру розетка выключается и через
-   `restore_after_seconds` (2 с) включается обратно. Следующее показание, смена статуса, выключение розетки
-   или сброс флага отменяют таймер.
-4. Запасной путь: если показание уже на пороге или выше (триггер по фронту «показание >= порог»), импульс делается сразу.
-5. Один импульс на нагрев: флаг `input_boolean.kettle_heat_armed` гасится импульсом и любым выключением розетки.
-   Снова он включается **только** началом нового цикла: розетка off -> on после настоящей паузы (дольше
-   `restore_after_seconds` + 20 с, то есть не собственный возврат после импульса) или смена статуса чайника с не-нагрева
-   на `heating` (например `standby` -> `heating`). Температурой флаг не включается и при старте HA не трогается.
-   В эти же моменты оценка скорости сбрасывается на `heat_rate_default`. Статус `heating` после импульса, горячие
-   показания, провал и новый подъём температуры, обрыв BLE (`unavailable` -> `heating`) второй импульс не вызывают.
-6. Failsafe: розетка включена, статус `heating`, вода ниже порога, и так непрерывно `max_heating_minutes` (15)
-   минут (таймер сбрасывается, если условие пропадает): розетка выключается и не возвращается,
-   `input_boolean.kettle_failsafe_tripped` включается (его уважает «Kettle plug keep on»). Флаг цикла не нужен:
-   после импульса статус не `heating`, поэтому failsafe после импульса не срабатывает.
-7. unavailable/unknown температуры или статуса не вызывают никаких действий.
-8. Уведомления: persistent notification и/или `notify_service`.
-
-### Входы
-
-| Вход | По умолчанию | Смысл |
-| --- | --- | --- |
-| `water_temperature` | `sensor.kettle_water_temperature` | температура воды |
-| `status_sensor` | `sensor.kettle_status` | статус чайника |
-| `heating_statuses` | `heating` | статусы, считающиеся нагревом |
-| `switch_entity` | обязательный | розетка |
-| `target_temperature` | 75 | целевая температура, °C |
-| `target_override` | пусто | необязательно: input_number/number вместо `target_temperature` |
-| `offset` | 3.5 | выключить на столько градусов раньше цели |
-| `restore_after_seconds` | 2 | пауза импульса, 0 = не включать обратно |
-| `max_heating_minutes` | 15 | failsafe |
-| `latency_seconds` | 1.4 | от решения до выключенной розетки |
-| `poll_period_seconds` | 12 | ожидаемый интервал между показаниями |
-| `heat_rate_default` / `heat_rate_entity` | 0.39 / `input_number.kettle_heat_rate` | стартовая и текущая скорость, °C/с |
-| `armed_entity` | `input_boolean.kettle_heat_armed` | флаг цикла |
-| `failsafe_flag_entity` | `input_boolean.kettle_failsafe_tripped` | флаг failsafe |
-| `notify_service`, `persistent_notification` | пусто, да | уведомления |
-
-### Откуда числа (живой тест 2026-10-20, одна серия, объём воды неизвестен)
-
-Нагрев 37 -> 78 °C за 104.6 с, 0.392 °C/с (шаги 0.33-0.44). Задержка от показания до розетки off 1.38 с.
-Перелёт при импульсе по порогу 75 (показание 78): итоговые 82 °C. Из них 3 °C - показание уже было выше порога,
-остальное - задержка и инерция нагревателя, это `offset` 3.5. Реальная пауза импульса на розетке Tuya была 9.3 с
-при настройке 2 с (облако Tuya). `latency_seconds`, `heat_rate_default`, `offset` взяты отсюда: при другом объёме
-воды скорость пересчитывается по показаниям уже на втором показании, а `offset` придётся подбирать.
+- `kettle_plug_keep_on.yaml` «Kettle plug keep on»: возвращает питание розетки после обрыва;
+- `kettle_entry_recover.yaml` «Kettle integration recover»: перезагружает запись `yunmi_kettle`, когда чайник недоступен.
 
 ## Динамический интервал опроса (патч компонента)
 
@@ -92,10 +36,8 @@
 ## Kettle plug keep on
 
 - Розетка вернулась после обрыва (`unavailable` -> `off`): через 4 с `switch.turn_on`, до 3 попыток с паузой 10 с.
-- Старт HA: ждёт доступности розетки (до 2 мин), если она выключена и failsafe-флаг не стоит, включает.
+- Старт HA: ждёт доступности розетки (до 2 мин), если она выключена, включает.
 - Ручное выключение в HA не отменяется (действует только переход из unavailable и старт HA).
-- Пока включён `input_boolean.kettle_failsafe_tripped`, розетка не включается. Флаг сбрасывается включением розетки
-  любым способом или выключением самого хелпера.
 - Розетка Tuya (Smart Socket 16A, `product_id` 3nprwiontzyzpzng): настройки «состояние при включении питания» в
   диагностике нет (только `switch_1` и `countdown_1`), поэтому «включена по умолчанию» делает эта автоматизация.
 
@@ -121,45 +63,22 @@ Home Assistant: 5, 10, 20, 40, 80, 160, 320, 600 с). Блюпринт не жд
 перезагрузок; статус недоступен дольше минуты при включённой розетке: на 65 и 75 с. На живой записи проверена
 перезагрузка вручную (чайник вернулся за ~15 с).
 
-`kettle_plug_keep_on` менять не нужно: когда розетка возвращается сама (`unavailable` -> `on`), ей нечего включать, а его
-триггер «розетка включена» только сбрасывает failsafe-флаг (у него задан `to`, поэтому смена атрибутов не срабатывает).
-
-## Хелперы
-
-- `input_boolean.kettle_heat_armed`: флаг одного импульса на нагрев;
-- `input_boolean.kettle_failsafe_tripped`: failsafe выключил розетку;
-- `input_number.kettle_heat_rate` (0..5 °C/с, шаг 0.001): оценка скорости нагрева.
-
-Для второй розетки нужны отдельные хелперы (указать во входах).
-
 ## Пример установки
 
-- `automation.kettle_power_pulse` (id `kettle_power_pulse`): блюпринт `kettle_auto_off.yaml`, `switch_entity: switch.<plug_entity_id>`,
-  остальные входы по умолчанию.
-- `automation.kettle_plug_keep_on` (id `kettle_plug_keep_on`): `kettle_plug_keep_on.yaml`, та же розетка.
+- `automation.kettle_plug_keep_on` (id `kettle_plug_keep_on`): `kettle_plug_keep_on.yaml`, `switch_entity: switch.<plug_entity_id>`.
 - `automation.kettle_integration_recover` (id `kettle_entry_recover`): блюпринт `kettle_entry_recover.yaml`,
   обязательные входы: `switch_entity: switch.<plug_entity_id>` и `config_entry_id` записи yunmi_kettle.
 - Патч `yunmi_kettle-dynamic-interval` применяется к `<config>/custom_components/yunmi_kettle` (`coordinator.py`,
   `const.py`, `protocol.py`), затем перезапуск HA. Откат: `git apply -R patches/yunmi_kettle-dynamic-interval.patch`
   и перезапуск HA.
 
-Настройки самого чайника блюпринт не трогает. `switch.kettle_keep_warm_after_boil` в компоненте названа неточно:
+Настройки самого чайника блюпринты не трогают. `switch.kettle_keep_warm_after_boil` в компоненте названа неточно:
 по спецификации MIoT это `siid 3 / piid 2` `insulation-switch` («lift-memory»: память удержания после подъёма чайника с базы),
 а не режим кипячения (он в `siid 3 / piid 1` и в HA не выведен).
 
-## Создать автоматизацию
-
-UI: Settings -> Automations & scenes -> Blueprints -> «Kettle power pulse at target temperature» -> Create automation,
-выбрать розетку, остальное по умолчанию. YAML (`automations.yaml`):
+Пример автоматизации (YAML):
 
 ```yaml
-- alias: Kettle power pulse
-  use_blueprint:
-    path: kettle/kettle_auto_off.yaml
-    input:
-      switch_entity: switch.<plug_entity_id>
-      # необязательно: target_temperature: 75, offset: 3.5, restore_after_seconds: 2,
-      # max_heating_minutes: 15, target_override: input_number.kettle_target, notify_service: notify.mobile_app_<phone>
 - alias: Kettle plug keep on
   use_blueprint:
     path: kettle/kettle_plug_keep_on.yaml
@@ -169,13 +88,5 @@ UI: Settings -> Automations & scenes -> Blueprints -> «Kettle power pulse at ta
 
 ## Что не проверено
 
-- Полный цикл на настоящем чайнике с предсказанием и новым `offset`: проверено только на фейковых сущностях.
-- Динамический интервал на живом чайнике: логика проверена на настоящем `DataUpdateCoordinator` с подменой BLE
-  (интервал 90 из options -> 5 при статусе 1 -> 90, подмножество свойств в быстром режиме, сброс при ошибке BLE).
-  После перезапуска HA с патчем чайник был вне зоны (розетка выключена пользователем), живой опрос с патчем не
-  проверен: ни в standby, ни на нагреве.
-- Время быстрого чтения (две подписки), реальный период около 6 с, и работа предсказания при нём.
-- Откат на полное чтение при неполном/ошибочном быстром чтении проверен только на заглушке BLE.
-- Поведение розетки Tuya при настоящем обрыве питания.
-- Автовосстановление `kettle_entry_recover` на живом чайнике (цепочка «розетка on -> reload -> чайник доступен»)
-  не проверялось: розетку я не переключал.
+- Динамический интервал на живом чайнике и поведение розетки Tuya при настоящем обрыве питания.
+- Автовосстановление `kettle_entry_recover` на живом чайнике (цепочка «розетка on -> reload -> чайник доступен»).
