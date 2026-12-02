@@ -1,0 +1,3 @@
+reset_learning:
+  name: Reset learning
+  description: Forget the learned coasting time and heating rates and start from the built-in priors.
