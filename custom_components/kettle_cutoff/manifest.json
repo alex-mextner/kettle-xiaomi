@@ -1,0 +1,11 @@
+{
+  "domain": "kettle_cutoff",
+  "name": "Kettle cutoff",
+  "codeowners": ["@alex-mextner"],
+  "dependencies": [],
+  "documentation": "https://github.com/alex-mextner/kettle-xiaomi/tree/main/custom_components/kettle_cutoff",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "requirements": [],
+  "version": "1.0.0"
+}
